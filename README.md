@@ -7,11 +7,11 @@
 
 ## スタック
 
-- Astro 7 SSR + React 19 Islands（Cloudflare Workers adapter）
-- Tailwind CSS v4 / Zod / Drizzle ORM（D1）
+- Astro SSR + React Islands（Cloudflare Workers adapter）
+- Tailwind CSS / Zod / Drizzle ORM（D1）
 - Cloudflare D1（メイン DB、`shirankedo`）+ KV（ingest の rate limit・最新為替レート `exchange-rate:latest`）
-- AI: Gemini 2.5 Flash（選定） + Gemini 3 Flash Preview（要約）
-- TypeScript 6 / Biome v2 / vitest v5（unit）+ Playwright（E2E）/ bun
+- AI: Gemini 2.5 Flash（選定） + Gemini 3 Flash Preview（要約）。cron からの呼び出しは Service binding `GEMINI_RELAY`（`gemini-relay` Worker）経由
+- TypeScript / Biome / vitest（unit）+ Playwright（E2E）/ bun
 - 観測: Sentry (toucan-js) / observability-tail (tail_consumers) / Workers Observability
 
 ## 構成
