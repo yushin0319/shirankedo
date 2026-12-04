@@ -12,6 +12,7 @@ import {
   pingHealthchecks,
   sanitizeForPrompt,
 } from "./cron-shared";
+import { isBlockedRepo } from "./daily-repos-filter";
 import { buildDailyReposNotice } from "./daily-repos-notice";
 import {
   parseRepoTranslations,
@@ -36,27 +37,6 @@ interface SearchRepoItem {
   language: string;
   stars: number;
 }
-
-const BLOCKLIST = [
-  "awesome",
-  "interview",
-  "free-programming-books",
-  "build-your-own",
-  "public-apis",
-  "developer-roadmap",
-  "system-design",
-  "cheatsheet",
-  "learn-",
-  "tutorial",
-  "roadmap",
-  "study-plan",
-  "coding-guide",
-  "freeCodeCamp",
-  "computer-science",
-  "project-based-learning",
-  "the-art-of-command-line",
-  "the-book-of-secret-knowledge",
-];
 
 function buildSearchQueries(): string[] {
   const now = new Date();
@@ -152,9 +132,8 @@ export async function runDailyRepos(env: DailyReposEnv): Promise<void> {
   // 3. フィルタ: 言語あり + ブロックリスト除外 + 既存除外
   const newRepos = allItems.filter((r) => {
     if (!r.language) return false;
-    const name = r.repo.toLowerCase();
-    if (BLOCKLIST.some((kw) => name.includes(kw))) return false;
-    if (existingSet.has(name)) return false;
+    if (isBlockedRepo(r.repo)) return false;
+    if (existingSet.has(r.repo.toLowerCase())) return false;
     return true;
   });
 
