@@ -5,10 +5,11 @@ import {
 } from "./lib/cron/daily-articles";
 import { type DailyReposEnv, runDailyRepos } from "./lib/cron/daily-repos";
 import {
-  DAILY_STARS_CRON,
   type DailyStarsEnv,
   pingHealthchecks as pingHcStars,
   runDailyStars,
+  STARS_PARTS,
+  starsPartOf,
 } from "./lib/cron/daily-stars";
 import { logCronError } from "./lib/cron/log-cron-error";
 
@@ -49,27 +50,34 @@ export default {
     return handle(request, env, ctx);
   },
   async scheduled(controller, env, ctx) {
-    switch (controller.cron) {
-      case DAILY_STARS_CRON: {
-        ctx.waitUntil(
-          runDailyStars(env).catch(async (e) => {
-            logCronError("daily-stars", e, env, ctx);
-            if (env.HC_PING_KEY) {
-              const r = await pingHcStars(env.HC_PING_KEY, false, String(e));
-              if (!r.ok) {
-                console.log(
-                  JSON.stringify({
-                    type: "hc_fail_ping_failed",
-                    error: r.error,
-                  }),
-                );
-              }
+    // daily-stars は 1 日 2 回 (UTC 14:55 / 15:05) に分けて、それぞれ担当のリポを取る
+    const starsPart = starsPartOf(controller.cron);
+    if (starsPart !== undefined) {
+      const name = `daily-stars ${starsPart}/${STARS_PARTS}`;
+      ctx.waitUntil(
+        runDailyStars(env, starsPart).catch(async (e) => {
+          logCronError(name, e, env, ctx);
+          if (env.HC_PING_KEY) {
+            const r = await pingHcStars(
+              env.HC_PING_KEY,
+              false,
+              `${name}: ${String(e)}`,
+            );
+            if (!r.ok) {
+              console.log(
+                JSON.stringify({
+                  type: "hc_fail_ping_failed",
+                  error: r.error,
+                }),
+              );
             }
-          }),
-        );
-        break;
-      }
+          }
+        }),
+      );
+      return;
+    }
 
+    switch (controller.cron) {
       case DAILY_BATCH_CRON: {
         // articles のみ実行
         ctx.waitUntil(

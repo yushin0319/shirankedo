@@ -167,6 +167,7 @@ describe("runDailyStars の取り直し結果の報告", () => {
     // 200 repos → 150 + 50 の 2 batch
     await db.insert(trackingRepos).values(
       Array.from({ length: 200 }, (_, i) => ({
+        id: 2 * i + 1, // 全件を 1 番目の実行の担当 (id が奇数) にする
         repo: `owner${i}/repo${i}`,
         displayName: `repo${i}`,
       })),
@@ -201,7 +202,7 @@ describe("runDailyStars の取り直し結果の報告", () => {
       N8N_WEBHOOK_SECRET: "secret",
       OBS: fakeObsBinding(obsBodies).binding,
     };
-    const result = await runDailyStars(env);
+    const result = await runDailyStars(env, 1);
 
     // 本体 2 回 + batch 1 の取り直し (50 件 1 回 → 25 件 × 2 回)
     expect(graphqlCalls).toBe(5);

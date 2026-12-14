@@ -4,13 +4,15 @@
   "compatibility_flags": ["nodejs_compat"],
   // Astro v6 の build 出力に scheduled handler を併載するための custom entrypoint
   "main": "src/worker.ts",
-  // Cron Triggers（最大3本、 5分刻みで深夜 00:00-00:10 JST 帯に集約）:
+  // Cron Triggers（4本、 5分刻みで深夜 23:55-00:10 JST 帯に集約。アカウント全体の上限は 5 本で、残りは WorldPulse の 1 本）:
+  //   UTC 14:55 = JST 23:55: stars 1/2 (tracking_repos の id が奇数)
   //   UTC 15:00 = JST 00:00: articles
-  //   UTC 15:05 = JST 00:05: stars
-  //   UTC 15:10 = JST 00:10: repos
+  //   UTC 15:05 = JST 00:05: stars 2/2 (id が偶数)
+  //   UTC 15:10 = JST 00:10: repos (新しいリポの repo_stats を書くので stars の 2 回より後に置く)
+  //   stars を 2 回に分けるのは 1 実行の subrequest 上限 50 回のため (src/lib/cron/daily-stars.ts の DAILY_STARS_CRONS)
   // 各 WF は DAILY_XXX_ENABLED="true" で実走、未設定は dry-run。
   "triggers": {
-    "crons": ["0 15 * * *", "5 15 * * *", "10 15 * * *"]
+    "crons": ["55 14 * * *", "0 15 * * *", "5 15 * * *", "10 15 * * *"]
   },
   // Cloudflare Dashboard でログ検索（無料枠で約7日保持）
   "observability": {
