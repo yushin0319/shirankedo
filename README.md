@@ -76,9 +76,10 @@ post-deploy smoke test（`/` / `/ai` / `/trend` / `/about` の全 4 ページで
 ## データフロー
 
 ```
-Cloudflare Workers scheduled handler (3 cron: 00:00 / 00:05 / 00:10 JST = 15:00/05/10 UTC)
+Cloudflare Workers scheduled handler (4 cron: 23:55 / 00:00 / 00:05 / 00:10 JST = 14:55 / 15:00 / 15:05 / 15:10 UTC)
+  ├─ daily-stars 1/2 (23:55) : 追跡リポ (tracking_repos の id が奇数) のスター数を GitHub GraphQL で取得 → D1（repo_stats）
   ├─ daily-articles  (00:00) : RSS / arXiv 取得 → Gemini 2.5 Flash で選定 → 本文取得 → Gemini 3 Flash Preview で要約 → D1
-  ├─ daily-stars     (00:05) : 追跡リポのスター数を GitHub GraphQL で取得 → D1（repo_stats）
+  ├─ daily-stars 2/2 (00:05) : 同じく id が偶数のリポ。subrequest 上限 (1 実行 50 回) のため 2 回に分けている
   └─ daily-repos     (00:10) : GitHub Search で新規リポを発見 → Gemini で display_name・説明文を生成 → D1（tracking_repos / repo_stats）。翻訳できなかったリポは保存せず翌日再試行
 n8n cron (週次・補助系)
   ├─ cron/shirankedo-weekly-comments : GET trend-ranking → Gemini でコメント生成 → POST page-comments

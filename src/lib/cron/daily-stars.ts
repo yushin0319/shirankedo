@@ -35,7 +35,7 @@ const TAIL_SUBREQUESTS = 2;
 /** 後のバッチの再試行 (403 / 5xx / timeout) のために、取り直しでは使わずに空けておく数 */
 const RETRY_RESERVE = 5;
 /** 1 実行あたりの取り直しの問い合わせ回数の上限 */
-const MAX_REFETCH_REQUESTS = 6;
+export const MAX_REFETCH_REQUESTS = 6;
 /** 本体の問い合わせの試行回数の上限 (fetchWithRetry の既定と同じ) */
 const MAX_FETCH_ATTEMPTS = 5;
 const HC_BASE = "https://hc-ping.com";
@@ -43,10 +43,43 @@ const HC_SLUG = "shirankedo-daily-stars";
 /** D1 INSERT のチャンクサイズ。776 行を 50 行ずつにまとめて subrequest 数を抑える。 */
 const INSERT_CHUNK = 50;
 /**
- * wrangler.jsonc の triggers.crons と同期させる。両方を必ず一緒に変更すること。
- * 本番 schedule: UTC 15:05 = JST 00:05 (5/8 検証 11 phases 完了後に復帰)。
+ * 1 日の取得を 2 回の cron に分ける。Workers Free の subrequest は 1 実行 50 回までで、
+ * 追跡数が増えると 1 回の実行では取り直しの余地が無くなるため (追跡 7,500 件で本体だけ 50 回)。
+ * 1 番目: UTC 14:55 = JST 23:55 / 2 番目: UTC 15:05 = JST 00:05。どちらも daily-repos (UTC 15:10) より前に
+ * 置く (daily-repos は新しいリポの repo_stats を書くので、後に回すと同じ日の行が重なる)。
+ * wrangler.jsonc の triggers.crons と同期させる (daily-stars-split.test.ts が確かめる)。
  */
-export const DAILY_STARS_CRON = "5 15 * * *";
+export const DAILY_STARS_CRONS = ["55 14 * * *", "5 15 * * *"] as const;
+export const STARS_PARTS = DAILY_STARS_CRONS.length;
+
+/** cron の式が daily-stars の何番目 (1 始まり) の実行か。stars 以外の cron は undefined */
+export function starsPartOf(cron: string): number | undefined {
+  const i = (DAILY_STARS_CRONS as readonly string[]).indexOf(cron);
+  return i === -1 ? undefined : i + 1;
+}
+
+/**
+ * part 番目 (1 始まり) の実行が取るリポ。tracking_repos.id で振り分けるので、
+ * 追加・改名 (id は変わらない)・削除があっても、ほかのリポの担当は変わらず、
+ * 片方の実行の失敗や取りこぼしがもう片方の担当に影響しない。
+ */
+export function pickStarsPart<T extends { id: number }>(
+  rows: T[],
+  part: number,
+): T[] {
+  return rows.filter((r) => ((r.id - 1) % STARS_PARTS) + 1 === part);
+}
+
+/** バッチ数 batchCount の実行で、準備・本体・後処理・予備を引いて取り直しに回せる subrequest の数 */
+export function refetchRoomFor(batchCount: number): number {
+  return (
+    SUBREQUEST_LIMIT -
+    WARMUP_SUBREQUESTS -
+    batchCount -
+    TAIL_SUBREQUESTS -
+    RETRY_RESERVE
+  );
+}
 
 /**
  * runDailyStars が利用する env binding。`src/env.d.ts` の `cloudflare:workers`
@@ -94,7 +127,8 @@ interface BatchResult {
 /**
  * 1 実行の subrequest の台帳。全バッチが 1 つを共有し、GraphQL を投げるたびに used を増やす。
  * 本体の再試行と取り直しは、後に要る分 (pending) を残せる範囲に抑えて上限 50 回を超えない。
- * 残りのバッチを 1 回ずつ投げられる前提なので、成り立つのはバッチ数 47 (約 7,000 件) まで。
+ * 残りのバッチを 1 回ずつ投げられる前提なので、成り立つのは 1 実行のバッチ数 47 まで
+ * (2 回に分けているので追跡 約 14,000 件まで)。
  */
 export interface SubrequestBudget {
   /** この実行で使った数 (warm-up と、再試行・取り直しを含む GraphQL の問い合わせ) */
@@ -421,8 +455,14 @@ async function warmUpEgress(env: DailyStarsEnv): Promise<void> {
   }
 }
 
-/** Cron Trigger 本体: tracking_repos → GraphQL star fetch → repo_stats bulk INSERT */
-export async function runDailyStars(env: DailyStarsEnv): Promise<{
+/**
+ * Cron Trigger 本体: tracking_repos のうち part 番目 (1 始まり) の担当分 → GraphQL star fetch
+ * → repo_stats bulk INSERT
+ */
+export async function runDailyStars(
+  env: DailyStarsEnv,
+  part: number,
+): Promise<{
   inserted: number;
   renamed: number;
   renamesApplied: number;
@@ -430,6 +470,12 @@ export async function runDailyStars(env: DailyStarsEnv): Promise<{
   durationMs: number;
   dryRun: boolean;
 }> {
+  if (!Number.isInteger(part) || part < 1 || part > STARS_PARTS) {
+    throw new Error(
+      `daily-stars: part must be 1..${STARS_PARTS} (got ${part})`,
+    );
+  }
+  const label = `${part}/${STARS_PARTS}`;
   const start = Date.now();
   const dryRun = env.DAILY_STARS_ENABLED !== "true";
   const db = getDb(env.DB);
@@ -438,14 +484,19 @@ export async function runDailyStars(env: DailyStarsEnv): Promise<{
   //    proxy に弾かれる仮説の対策。 GET /zen は軽量、 失敗しても本処理に進む。
   await warmUpEgress(env);
 
-  // 1. tracking_repos 取得
-  const repos = await queryD1("daily_stars.tracking_repos.select", () =>
-    db.select({ repo: trackingRepos.repo }).from(trackingRepos),
+  // 1. tracking_repos 取得 (D1 binding の呼び出しは subrequest に数えない)
+  const allRepos = await queryD1("daily_stars.tracking_repos.select", () =>
+    db
+      .select({ id: trackingRepos.id, repo: trackingRepos.repo })
+      .from(trackingRepos),
   );
+  const repos = pickStarsPart(allRepos, part);
   console.log(
     JSON.stringify({
       type: "daily_stars_start",
+      part: label,
       tracking_count: repos.length,
+      tracking_total: allRepos.length,
       dry_run: dryRun,
     }),
   );
@@ -501,7 +552,7 @@ export async function runDailyStars(env: DailyStarsEnv): Promise<{
   // HC fail ping (DOWN 通知) に乗せ、部分欠損 (warning) と区別して loud に出す。
   if (batches.length > 0 && failedBatches.length === batches.length) {
     throw new Error(
-      `daily-stars: all ${batches.length} batches failed (GitHub auth/outage の疑い)`,
+      `daily-stars ${label}: all ${batches.length} batches failed (GitHub auth/outage の疑い)`,
     );
   }
 
@@ -542,11 +593,12 @@ export async function runDailyStars(env: DailyStarsEnv): Promise<{
     refetch.requests || refetch.unrecovered
       ? ` / refetch=${refetch.requests} recovered=${refetch.recovered}${refetch.unrecovered ? ` / ⚠ unrecovered=${refetch.unrecovered}` : ""}`
       : "";
-  const summary = `daily-stars${dryRun ? " (dry-run)" : ""}: ${allStars.length} stars / ${allRenames.length} renames (applied=${renameResult.applied} skipped=${renameResult.skipped} errors=${renameResult.errors}) / ${(durationMs / 1000).toFixed(1)}s${failedNote}${refetchNote}`;
-  // 追跡件数 = fetched + not_found + skipped_repos (黙って消える分を作らない)
+  const summary = `daily-stars ${label}${dryRun ? " (dry-run)" : ""}: ${allStars.length} stars / ${allRenames.length} renames (applied=${renameResult.applied} skipped=${renameResult.skipped} errors=${renameResult.errors}) / ${(durationMs / 1000).toFixed(1)}s${failedNote}${refetchNote}`;
+  // この回の担当件数 (tracking_count) = fetched + not_found + skipped_repos (黙って消える分を作らない)
   console.log(
     JSON.stringify({
       type: "daily_stars_done",
+      part: label,
       fetched: allStars.length,
       inserted,
       not_found: notFound,
@@ -584,8 +636,8 @@ export async function runDailyStars(env: DailyStarsEnv): Promise<{
     const r = await notifyObs(env.OBS, env.N8N_WEBHOOK_SECRET, {
       severity: hasFailed ? "warning" : "info",
       subject: hasFailed
-        ? `⚠ shirankedo daily-stars 部分欠損 (${allStars.length}件取得 / ${losses.join(" / ")})`
-        : `✅ shirankedo daily-stars 完了 (${allStars.length}件 / ${(durationMs / 1000).toFixed(1)}s)`,
+        ? `⚠ shirankedo daily-stars ${label} 部分欠損 (${allStars.length}件取得 / ${losses.join(" / ")})`
+        : `✅ shirankedo daily-stars ${label} 完了 (${allStars.length}件 / ${(durationMs / 1000).toFixed(1)}s)`,
       summary: summaryText,
     });
     if (!r.ok) {

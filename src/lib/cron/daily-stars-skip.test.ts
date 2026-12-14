@@ -25,6 +25,7 @@ describe("runDailyStars graceful skip", () => {
     vi.mocked(getDb).mockReturnValue(db);
     // 200 repos → BATCH_SIZE=150 で 2 batch (150 + 50)
     const repos = Array.from({ length: 200 }, (_, i) => ({
+      id: 2 * i + 1, // 全件を 1 番目の実行の担当 (id が奇数) にする
       repo: `owner${i}/repo${i}`,
       displayName: `repo${i}`,
     }));
@@ -73,7 +74,7 @@ describe("runDailyStars graceful skip", () => {
       logs.push(String(msg));
     });
 
-    const result = await runDailyStars(env);
+    const result = await runDailyStars(env, 1);
 
     // batch 1 が落ちても batch 0 の成功分は insert されている
     expect(graphqlCalls).toBe(2);
@@ -108,6 +109,7 @@ describe("runDailyStars graceful skip", () => {
     vi.mocked(getDb).mockReturnValue(db);
     // 50 repos → 1 batch。その唯一の batch が落ちれば全 batch 失敗。
     const repos = Array.from({ length: 50 }, (_, i) => ({
+      id: 2 * i + 1, // 全件を 1 番目の実行の担当 (id が奇数) にする
       repo: `owner${i}/repo${i}`,
       displayName: `repo${i}`,
     }));
@@ -138,7 +140,7 @@ describe("runDailyStars graceful skip", () => {
     };
 
     // 全 batch 失敗は graceful skip で握り潰さず throw する
-    await expect(runDailyStars(env)).rejects.toThrow(/all 1 batches failed/);
+    await expect(runDailyStars(env, 1)).rejects.toThrow(/all 1 batches failed/);
 
     // throw 経路では insert も obs-notify (info/warning) も到達しない
     const rows = await db.select().from(repoStats);
