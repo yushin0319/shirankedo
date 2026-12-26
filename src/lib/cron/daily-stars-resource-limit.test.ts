@@ -204,8 +204,8 @@ describe("runDailyStars の取り直し結果の報告", () => {
     };
     const result = await runDailyStars(env, 1);
 
-    // 本体 2 回 + batch 1 の取り直し (50 件 1 回 → 25 件 × 2 回)
-    expect(graphqlCalls).toBe(5);
+    // 本体 2 回 + batch 1 の取り直し (50 件 1 回 → 25 件 × 2 回) + 最後の取り直し (38 + 12 件)
+    expect(graphqlCalls).toBe(7);
     expect(result.inserted).toBe(149);
     expect(await db.select().from(repoStats)).toHaveLength(149);
 
@@ -223,11 +223,11 @@ describe("runDailyStars の取り直し結果の報告", () => {
       not_found: 1,
       skipped_batches: 0,
       skipped_repos: 50,
-      refetch_requests: 3,
+      refetch_requests: 5,
       refetch_recovered: 0,
       refetch_unrecovered: 50,
-      // warm-up 1 + 本体 2 + 取り直し 3 (この後の通知と HC ping は含まない)
-      subrequests_used: 6,
+      // warm-up 1 + 本体 2 + 取り直し 5 (この後の通知と HC ping は含まない)
+      subrequests_used: 8,
     });
     // 追跡 200 件 = 取れた 149 + 削除済み 1 + 取りこぼし 50 (黙って消える分が無い)
     const d = done as Record<string, number>;
