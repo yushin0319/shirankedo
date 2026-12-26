@@ -23,6 +23,13 @@ const BATCH_INTERVAL_MS = 200; // GitHub secondary rate limit 回避
 const REFETCH_CHUNK = 75;
 /** 取り直しでも取れなければ、さらに半分に割って問い合わせる回数 (75 → 37/38 の 1 段まで) */
 const MAX_REFETCH_SPLITS = 1;
+/**
+ * 全バッチの後の最後の取り直しで 1 回に問い合わせる件数。75 件でも上限超過になったリポが
+ * 混ざるので、分割後の大きさ (38 件) で投げる。
+ */
+const SWEEP_CHUNK = Math.ceil(REFETCH_CHUNK / 2);
+/** 最後の取り直し 1 回の試行回数 (403 なら 60 秒待って 1 回だけ投げ直す) */
+const SWEEP_ATTEMPTS = 2;
 /** Cloudflare Workers Free の 1 実行あたり subrequest 上限 */
 const SUBREQUEST_LIMIT = 50;
 /** warm-up の GET /zen */
@@ -34,7 +41,7 @@ const WARMUP_SUBREQUESTS = 1;
 const TAIL_SUBREQUESTS = 2;
 /** 後のバッチの再試行 (403 / 5xx / timeout) のために、取り直しでは使わずに空けておく数 */
 const RETRY_RESERVE = 5;
-/** 1 実行あたりの取り直しの問い合わせ回数の上限 */
+/** 1 実行あたりの、バッチの途中でする取り直しの問い合わせ回数の上限 (最後の取り直しは数えない) */
 export const MAX_REFETCH_REQUESTS = 6;
 /** 本体の問い合わせの試行回数の上限 (fetchWithRetry の既定と同じ) */
 const MAX_FETCH_ATTEMPTS = 5;
@@ -122,6 +129,8 @@ interface BatchResult {
   /** NOT_FOUND (削除・改名で見つからない) で取れなかった件数 */
   notFound: number;
   refetch: RefetchStats;
+  /** 取り直しても取れなかったエイリアス (refetch.unrecovered 件)。最後の取り直しに回す */
+  leftover: string[];
 }
 
 /**
@@ -280,7 +289,13 @@ export async function fetchBatch(
       };
   let notFound = first.notFound;
   if (first.missing.length === 0) {
-    return { stars: first.stars, renames: first.renames, notFound, refetch };
+    return {
+      stars: first.stars,
+      renames: first.renames,
+      notFound,
+      refetch,
+      leftover: [],
+    };
   }
 
   // null になった分だけ、小さい問い合わせで取り直す。取り直しでも取れなければ半分に割る
@@ -289,6 +304,7 @@ export async function fetchBatch(
   // 取れなかった分は unrecovered に数えて表に出す。
   const stars = [...first.stars];
   const renames = [...first.renames];
+  const leftover: string[] = [];
   const queue: { aliases: string[]; splits: number }[] = [];
   for (let i = 0; i < first.missing.length; i += REFETCH_CHUNK) {
     queue.push({
@@ -298,7 +314,7 @@ export async function fetchBatch(
   }
   for (let job = queue.shift(); job; job = queue.shift()) {
     if (!canRefetch(budget)) {
-      refetch.unrecovered += job.aliases.length;
+      leftover.push(...job.aliases);
       continue;
     }
     budget.refetchLeft -= 1;
@@ -319,7 +335,7 @@ export async function fetchBatch(
       );
     }
     if (!res) {
-      refetch.unrecovered += job.aliases.length;
+      leftover.push(...job.aliases);
       continue;
     }
     const got = readStars(sub, res);
@@ -334,9 +350,10 @@ export async function fetchBatch(
         { aliases: got.missing.slice(half), splits: job.splits + 1 },
       );
     } else {
-      refetch.unrecovered += got.missing.length;
+      leftover.push(...got.missing);
     }
   }
+  refetch.unrecovered = leftover.length;
   console.log(
     JSON.stringify({
       type: "graphql_refetch",
@@ -349,7 +366,81 @@ export async function fetchBatch(
       subrequests_used: budget.used,
     }),
   );
-  return { stars, renames, notFound, refetch };
+  return { stars, renames, notFound, refetch, leftover };
+}
+
+/**
+ * 全バッチの後に、取り直しでも取れなかった分をもう一度だけ取る。
+ * 途中の取り直しは待たずに 1 回しか投げないので、直前の重い問い合わせで GitHub の 403
+ * (secondary rate limit) に当たると丸ごと落ち、回数の上限の後に落ちたバッチは 1 度も
+ * 取り直せない。最後なら 403 の待ちが明けていて、残りの subrequest も全部使える。
+ * 投げ直しても HTTP エラーなら、待ち続けて cron の 15 分を使い切らないよう、そこで打ち切る。
+ */
+async function sweepLeftovers(
+  leftovers: StarBatch[],
+  token: string,
+  budget: SubrequestBudget,
+): Promise<BatchResult> {
+  const refetch: RefetchStats = { requests: 0, recovered: 0, unrecovered: 0 };
+  const stars: StarRow[] = [];
+  const renames: RenameRow[] = [];
+  const leftover: string[] = [];
+  let notFound = 0;
+  let stopped = false;
+  for (const batch of leftovers) {
+    const aliases = Object.keys(batch.repoMap);
+    for (let i = 0; i < aliases.length; i += SWEEP_CHUNK) {
+      const chunk = aliases.slice(i, i + SWEEP_CHUNK);
+      const spare = SUBREQUEST_LIMIT - budget.used - budget.pending;
+      if (stopped || spare < 1) {
+        leftover.push(...chunk);
+        continue;
+      }
+      refetch.requests += 1;
+      await new Promise((r) => setTimeout(r, BATCH_INTERVAL_MS));
+      const sub = buildStarSubBatch(batch, chunk);
+      let res: StarsResponse | null = null;
+      try {
+        res = await requestStars(
+          sub,
+          token,
+          budget,
+          Math.min(SWEEP_ATTEMPTS, spare),
+        );
+      } catch (e) {
+        stopped = true;
+        console.log(
+          JSON.stringify({
+            type: "graphql_sweep_failed",
+            batch: batch.batchIndex,
+            queried: chunk.length,
+            error: String(e).substring(0, 200),
+          }),
+        );
+      }
+      if (!res) {
+        leftover.push(...chunk);
+        continue;
+      }
+      const got = readStars(sub, res);
+      stars.push(...got.stars);
+      renames.push(...got.renames);
+      notFound += got.notFound;
+      refetch.recovered += got.stars.length;
+      leftover.push(...got.missing);
+    }
+  }
+  refetch.unrecovered = leftover.length;
+  console.log(
+    JSON.stringify({
+      type: "graphql_sweep",
+      requests: refetch.requests,
+      recovered: refetch.recovered,
+      unrecovered: refetch.unrecovered,
+      subrequests_used: budget.used,
+    }),
+  );
+  return { stars, renames, notFound, refetch, leftover };
 }
 
 /** Healthchecks ping（成功・失敗両方の経路で使う、非ブロッキング前提）。 */
@@ -517,6 +608,7 @@ export async function runDailyStars(
   let failedBatchRepos = 0;
   let notFound = 0;
   const refetch: RefetchStats = { requests: 0, recovered: 0, unrecovered: 0 };
+  const leftovers: StarBatch[] = [];
   for (let i = 0; i < batches.length; i++) {
     const batch = batches[i];
     budget.pending = batches.length - i - 1 + TAIL_SUBREQUESTS;
@@ -530,7 +622,9 @@ export async function runDailyStars(
       notFound += result.notFound;
       refetch.requests += result.refetch.requests;
       refetch.recovered += result.refetch.recovered;
-      refetch.unrecovered += result.refetch.unrecovered;
+      if (result.leftover.length) {
+        leftovers.push(buildStarSubBatch(batch, result.leftover));
+      }
     } catch (e) {
       failedBatches.push(batch.batchIndex);
       failedBatchRepos += Object.keys(batch.repoMap).length;
@@ -545,6 +639,17 @@ export async function runDailyStars(
     if (i < batches.length - 1) {
       await new Promise((r) => setTimeout(r, BATCH_INTERVAL_MS));
     }
+  }
+
+  if (leftovers.length) {
+    budget.pending = TAIL_SUBREQUESTS;
+    const swept = await sweepLeftovers(leftovers, env.GITHUB_TOKEN, budget);
+    allStars.push(...swept.stars);
+    allRenames.push(...swept.renames);
+    notFound += swept.notFound;
+    refetch.requests += swept.refetch.requests;
+    refetch.recovered += swept.refetch.recovered;
+    refetch.unrecovered = swept.refetch.unrecovered;
   }
 
   // 全 batch が落ちたケース (例: token 失効 / GitHub 全断) は graceful skip で
