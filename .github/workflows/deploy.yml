@@ -13,6 +13,7 @@ jobs:
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CF_SEND_TELEMETRY: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -23,11 +24,14 @@ jobs:
           node-version: "22"
           check-latest: true
       - run: bun install --frozen-lockfile
-      - run: bun run build
+      - name: Build (with Sentry release tag)
+        run: bun run build
+        env:
+          SENTRY_RELEASE: ${{ github.sha }}
       - name: Apply D1 migrations (remote)
-        run: bunx wrangler d1 migrations apply shirankedo --remote
-      - name: wrangler deploy (with Sentry release tag)
-        run: bunx wrangler deploy --var SENTRY_RELEASE:${{ github.sha }}
+        run: bunx cf d1 migrations apply bb2f61cf-ede8-4d66-97bb-01b39d52550d --dir drizzle
+      - name: cf deploy
+        run: bunx cf deploy --prebuilt
       - name: Smoke test
         run: |
           for url in \
