@@ -14,7 +14,7 @@ export interface GeminiResponseShape {
   candidates?: { content?: { parts?: { text?: string }[] } }[];
 }
 
-/** Service binding (wrangler.jsonc の services) のうち、ここで使う fetch だけの型 */
+/** Service binding (cloudflare.config.ts の env) のうち、ここで使う fetch だけの型 */
 export interface ServiceBinding {
   fetch(input: string, init?: RequestInit): Promise<Response>;
 }
@@ -255,7 +255,7 @@ export async function callGemini(
   const relay = env.GEMINI_RELAY;
   if (!relay) {
     throw new Error(
-      "GEMINI_RELAY service binding がありません (wrangler.jsonc の services)",
+      "GEMINI_RELAY service binding がありません (cloudflare.config.ts の env)",
     );
   }
   const maxAttempts = opts.maxAttempts ?? 1;

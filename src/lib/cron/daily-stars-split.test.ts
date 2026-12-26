@@ -39,15 +39,15 @@ describe("daily-stars を 2 回の cron に分ける", () => {
     expect(starsPartOf("10 15 * * *")).toBeUndefined();
   });
 
-  it("wrangler.jsonc の triggers.crons に stars の cron が全部入っている", () => {
+  it("cloudflare.config.ts の triggers に stars の cron が全部入っている", () => {
     const text = readFileSync(
-      path.resolve(__dirname, "../../../wrangler.jsonc"),
+      path.resolve(__dirname, "../../../cloudflare.config.ts"),
       "utf8",
     );
-    const crons = text.match(/"crons":\s*\[([^\]]*)\]/)?.[1] ?? "";
-    for (const cron of DAILY_STARS_CRONS) {
-      expect(crons).toContain(`"${cron}"`);
-    }
+    const crons = [...text.matchAll(/scheduled\(\{ schedule: "([^"]+)" \}\)/g)];
+    expect(crons.map((m) => m[1])).toEqual(
+      expect.arrayContaining([...DAILY_STARS_CRONS]),
+    );
   });
 
   it("どのリポもちょうど 1 回の実行に入る", () => {

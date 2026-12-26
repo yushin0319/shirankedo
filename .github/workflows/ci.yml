@@ -46,9 +46,8 @@ jobs:
         run: bunx playwright install chromium --with-deps
       - name: Seed local D1
         run: |
-          for f in drizzle/0*.sql; do
-            bunx wrangler d1 execute shirankedo --local --file="$f"
+          for f in drizzle/0*.sql e2e/seed.sql; do
+            bash scripts/local-d1.sh "$f"
           done
-          bunx wrangler d1 execute shirankedo --local --file=e2e/seed.sql
       - name: E2E tests
         run: bunx playwright test

@@ -57,18 +57,18 @@ bun run test:e2e   # Playwright (E2E)。webServer が dev:e2e（astro build + as
 bun run build
 ```
 
-E2E はローカル D1 に `drizzle/0*.sql` と `e2e/seed.sql` を投入しておく前提（CI の e2e ジョブと同じ手順）。
+E2E はローカル D1 に `drizzle/0*.sql` と `e2e/seed.sql` を `bash scripts/local-d1.sh <SQL ファイル>` で投入しておく前提（CI の e2e ジョブと同じ手順）。
 
 `bun run dev` は内部で remote から最新シードを取得 → Vite HMR + miniflare D1/KV を立ち上げる。
 
 ## デプロイ
 
-main への push で CI が成功すると `deploy.yml` が自動で走る（build → D1 マイグレーション適用 → `wrangler deploy` → smoke test）。手動なら:
+main への push で CI が成功すると `deploy.yml` が自動で走る（build → D1 マイグレーション適用 → `cf deploy` → smoke test）。Worker の設定は `cloudflare.config.ts`。手動なら:
 
 ```bash
 bun run build
-bunx wrangler d1 migrations apply shirankedo --remote
-bunx wrangler deploy
+bunx cf d1 migrations apply bb2f61cf-ede8-4d66-97bb-01b39d52550d --dir drizzle
+bunx cf deploy --prebuilt
 ```
 
 post-deploy smoke test（`/` / `/ai` / `/trend` / `/about` の全 4 ページで 200 OK 確認）が走り、失敗時は observability-tail Worker の `/obs-notify`（`https://observability-tail.y-fudo.workers.dev/obs-notify`）に warning で通知（観測性 DB に記録、Discord は日次まとめ）。合言葉は GitHub secret `OBS_WEBHOOK_SECRET` を `X-Webhook-Secret` ヘッダで送る。
@@ -92,7 +92,7 @@ Astro + React Islands → Cloudflare Workers → ユーザー
 
 Worker scheduled handler の失敗は `logCronError` が `console.log({type:"cron_failed"})`（Tail Worker の observability-tail が拾う）と `notifyObs(severity=warning)`（observability-tail の `/obs-notify` を直接叩く）の両方で通知する二重保険（PR #137 / #158）。observability-tail は観測性 DB に記録し、warning の Discord 通知は日次まとめ。
 
-cron の観測性通知（`notifyObs`）は Service binding `OBS`（`wrangler.jsonc` の `services`）で observability-tail を呼ぶ。同じアカウントの Worker から別 Worker の workers.dev URL を fetch すると error 1042 で失敗するため。合言葉は Worker secret `N8N_WEBHOOK_SECRET` を `X-Webhook-Secret` ヘッダで送り、未設定なら通知をスキップする。
+cron の観測性通知（`notifyObs`）は Service binding `OBS`（`cloudflare.config.ts` の `env.OBS`）で observability-tail を呼ぶ。同じアカウントの Worker から別 Worker の workers.dev URL を fetch すると error 1042 で失敗するため。合言葉は Worker secret `N8N_WEBHOOK_SECRET` を `X-Webhook-Secret` ヘッダで送り、未設定なら通知をスキップする。
 
 ## 運用ルール
 

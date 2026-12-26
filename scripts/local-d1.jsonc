@@ -1,0 +1,13 @@
+{
+  // 手元の D1 に SQL ファイルを流すとき (wrangler d1 execute --local --file) だけ使う。cf には SQL ファイルを流すコマンドが無い。
+  // Worker の設定は cloudflare.config.ts
+  "name": "shirankedo",
+  "compatibility_date": "2026-03-14",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "shirankedo",
+      "database_id": "bb2f61cf-ede8-4d66-97bb-01b39d52550d"
+    }
+  ]
+}

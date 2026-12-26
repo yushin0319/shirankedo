@@ -14,3 +14,4 @@ coverage/
 .astro/
 scripts/.seed-*
 test-results/
+.cloudflare/

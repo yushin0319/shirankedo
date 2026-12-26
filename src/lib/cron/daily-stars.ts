@@ -54,7 +54,7 @@ const INSERT_CHUNK = 50;
  * 追跡数が増えると 1 回の実行では取り直しの余地が無くなるため (追跡 7,500 件で本体だけ 50 回)。
  * 1 番目: UTC 14:55 = JST 23:55 / 2 番目: UTC 15:05 = JST 00:05。どちらも daily-repos (UTC 15:10) より前に
  * 置く (daily-repos は新しいリポの repo_stats を書くので、後に回すと同じ日の行が重なる)。
- * wrangler.jsonc の triggers.crons と同期させる (daily-stars-split.test.ts が確かめる)。
+ * cloudflare.config.ts の triggers と同期させる (daily-stars-split.test.ts が確かめる)。
  */
 export const DAILY_STARS_CRONS = ["55 14 * * *", "5 15 * * *"] as const;
 export const STARS_PARTS = DAILY_STARS_CRONS.length;

@@ -37,8 +37,8 @@
 ## デプロイ
 
 - **本番URL**: https://shirankedo.y-fudo.workers.dev/
-- **デプロイ方法**: `npm run build && npx wrangler deploy`
-- **自動デプロイ**: CI（lint+build）成功後に `wrangler deploy`（`deploy.yml`）
+- **デプロイ方法**: `npm run build && npx cf deploy --prebuilt`（Worker の設定は `cloudflare.config.ts`）
+- **自動デプロイ**: CI（lint+build）成功後に `cf deploy`（`deploy.yml`）
 
 ## 設計ドキュメント
 
